@@ -1,0 +1,14 @@
+From: Customer Support <support@micros0ft.com>
+Reply-To: support@example.org
+To: customer@example.net
+Subject: Urgent action required
+
+Dear customer,
+
+Please act immediately. Your account will be suspended.
+Enter your password using the following link:
+
+http://192.0.2.10/login
+https://paypa1.com/verify
+
+Customer Support

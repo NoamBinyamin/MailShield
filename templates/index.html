@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="MailShield scans email files for phishing indicators in links, sender details, wording and attachments." />
+    <title>MailShield · Email phishing analysis</title>
+
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e5a7d'/%3E%3Cpath d='M8 11h16v11H8z' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='m8 11 8 6 8-6' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+  </head>
+
+  {# ==============================
+     DISPLAY METADATA (front end only)
+     ============================== #}
+
+  {% set CHECKS = {
+    "url_ip_address": {
+      "name": "IP address links", "group": "links", "unit": "links",
+      "desc": "Links that point to a raw IP address instead of a domain."
+    },
+    "url_http": {
+      "name": "Unencrypted links", "group": "links", "unit": "links",
+      "desc": "Links that use http:// instead of https://."
+    },
+    "url_display_mismatch": {
+      "name": "Link text mismatch", "group": "links", "unit": "HTML links",
+      "desc": "The visible link text shows a different host than the real destination."
+    },
+    "url_domain_similarity": {
+      "name": "Look-alike link domains", "group": "links", "unit": "links",
+      "desc": "Link domains that closely resemble well-known brands."
+    },
+    "sender_domain_similarity": {
+      "name": "Look-alike sender domain", "group": "sender", "unit": "sender",
+      "desc": "The From domain closely resembles a well-known brand."
+    },
+    "reply_to_mismatch": {
+      "name": "Reply-To mismatch", "group": "sender", "unit": "header",
+      "desc": "Replies would go to a different domain than the sender's."
+    },
+    "suspicious_wording": {
+      "name": "Pressure wording", "group": "content", "unit": "phrase checks",
+      "desc": "Urgency, threats or requests for passwords and codes in the subject or body."
+    },
+    "dangerous_attachment": {
+      "name": "Risky attachments", "group": "attachments", "unit": "attachments",
+      "desc": "Executable, script, macro-enabled or shortcut file types."
+    }
+  } %}
+
+  {% set GROUPS = [
+    ("links", "Links", "i-link"),
+    ("sender", "Sender", "i-user"),
+    ("content", "Content", "i-text"),
+    ("attachments", "Attachments", "i-clip")
+  ] %}
+
+  {# label, tone, icon, filter bucket #}
+  {% set STATUS = {
+    "high":        ("High risk",      "critical", "i-critical", "finding"),
+    "medium":      ("Medium risk",    "serious",  "i-warning",  "finding"),
+    "low":         ("Low risk",       "warning",  "i-low",      "finding"),
+    "clear":       ("Passed",         "good",     "i-good",     "passed"),
+    "incomplete":  ("Incomplete",     "neutral",  "i-neutral",  "unchecked"),
+    "unavailable": ("No data",        "neutral",  "i-neutral",  "unchecked"),
+    "na":          ("Not applicable", "good",     "i-good",     "passed")
+  } %}
+
+  {# ==============================
+     MACROS
+     ============================== #}
+
+  {# check_type is a string in saved scans (an Enum if a RiskResult is passed directly) #}
+  {% macro type_of(data) -%}
+    {{ data.check_type if data.check_type is string else data.check_type.value }}
+  {%- endmacro %}
+
+  {# Risk level as "low" / "medium" / "high", or empty when nothing was detected.
+     level is a string in saved scans (an Enum if a RiskResult is passed directly).
+     History saved before levels existed has a 0-100 score instead. #}
+  {% macro level_of(check) -%}
+    {%- if check.level is defined -%}
+      {%- if check.level is not none -%}
+        {{ check.level if check.level is string else check.level.value }}
+      {%- endif -%}
+    {%- elif check.score is defined and check.score -%}
+      {#- Old points: 65-80 high, 30-35 medium, wording (25) and http (10) low -#}
+      {{ "high" if check.score >= 60 else ("medium" if check.score >= 30 else "low") }}
+    {%- endif -%}
+  {%- endmacro %}
+
+  {% macro status_of(check) -%}
+    {%- set data = check.result -%}
+    {%- set level = level_of(check) | trim -%}
+    {%- if level -%}{{ level }}
+    {%- elif data.total is none -%}unavailable
+    {%- elif data.total == 0 -%}na
+    {%- elif data.checked < data.total -%}incomplete
+    {%- else -%}clear{%- endif -%}
+  {%- endmacro %}
+
+  {# Highest level in a saved scan; older records have no top-level level #}
+  {% macro record_level(record) -%}
+    {%- if record.level is defined -%}
+      {{ record.level or "" }}
+    {%- else -%}
+      {%- set r = namespace(level="") -%}
+      {%- for check in record.results -%}
+        {%- set lvl = level_of(check) | trim -%}
+        {%- if lvl == "high" or (lvl == "medium" and r.level != "high") or (lvl == "low" and not r.level) -%}
+          {%- set r.level = lvl -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ r.level }}
+    {%- endif -%}
+  {%- endmacro %}
+
+  {# Server fallback for "2026-12-12T21:54:00+02:00"; app.js reformats it #}
+  {% macro short_time(timestamp) -%}
+    {{ timestamp[:10] }} {{ timestamp[11:16] }}
+  {%- endmacro %}
+
+  {% macro render_match(type, match) %}
+    {% if type == "url_display_mismatch" and " -> " in match %}
+      {% set parts = match.rpartition(" -> ") %}
+      <span class="match__label">Shows</span><code>{{ parts[0] }}</code>
+      <svg class="icon match__arrow" aria-hidden="true"><use href="#i-arrow" /></svg>
+      <span class="match__label">Opens</span><code>{{ parts[2] }}</code>
+    {% elif " resembles " in match %}
+      {% set parts = match.partition(" resembles ") %}
+      {% set known = parts[2].partition(" (distance: ") %}
+      <code>{{ parts[0] }}</code>
+      <span class="match__label">resembles</span>
+      <code>{{ known[0] }}</code>
+      {% if known[2] %}<span class="tag">distance {{ known[2].rstrip(")") }}</span>{% endif %}
+    {% elif type == "reply_to_mismatch" and ", Reply-To: " in match %}
+      {% set parts = match.partition(", Reply-To: ") %}
+      <span class="match__label">From</span><code>{{ parts[0].replace("From: ", "", 1) }}</code>
+      <svg class="icon match__arrow" aria-hidden="true"><use href="#i-arrow" /></svg>
+      <span class="match__label">Reply-To</span><code>{{ parts[2] }}</code>
+    {% elif type == "dangerous_attachment" and match.endswith(")") and " (" in match %}
+      {% set parts = match.rpartition(" (") %}
+      <code>{{ parts[0] }}</code><span class="tag">{{ parts[2].rstrip(")") }}</span>
+    {% elif type == "suspicious_wording" %}
+      <code>“{{ match }}”</code>
+    {% else %}
+      <code>{{ match }}</code>
+    {% endif %}
+  {% endmacro %}
+
+  {% macro render_check(check) %}
+    {% set data = check.result %}
+    {% set type = type_of(data) | trim %}
+    {% set info = CHECKS.get(type, {
+      "name": type | replace("_", " ") | capitalize,
+      "desc": "", "unit": "items", "group": "other"
+    }) %}
+    {% set key = status_of(check) | trim %}
+    {% set st = STATUS[key] %}
+
+    {# The row content, shared by expandable and static rows #}
+    {% set row %}
+      <span class="status">
+        <svg class="icon" aria-hidden="true"><use href="#{{ st[2] }}" /></svg>
+        <span>{{ st[0] }}</span>
+      </span>
+
+      <span class="check__text">
+        <span class="check__name">{{ info.name }}</span>
+        <span class="check__desc">{{ info.desc }}</span>
+      </span>
+
+      <span class="check__coverage">
+        {% if data.total is none %}
+          No data
+        {% elif data.total == 0 %}
+          Nothing to check
+        {% elif data.checked < data.total %}
+          {{ data.checked }}/{{ data.total }} {{ info.unit }} · partial
+        {% else %}
+          {{ data.checked }}/{{ data.total }} {{ info.unit }}
+        {% endif %}
+      </span>
+    {% endset %}
+
+    {% if data.matches %}
+
+      {# Findings: expandable, with the matched items inside #}
+      <details class="check tone-{{ st[1] }}" data-bucket="{{ st[3] }}">
+        <summary class="check__summary">
+          {{ row }}
+          <svg class="icon check__chevron" aria-hidden="true"><use href="#i-chevron" /></svg>
+        </summary>
+
+        <div class="check__body">
+          <p class="check__note">
+            {{ data.matches | length }} indicator{{ "s" if data.matches | length != 1 }} found
+            {%- if data.total is not none and data.checked < data.total %}
+              (only {{ data.checked }} of {{ data.total }} {{ info.unit }} could be analyzed)
+            {%- endif %}:
+          </p>
+          <ul class="matches{{ ' matches--inline' if type == 'suspicious_wording' }}">
+            {% for match in data.matches %}
+              <li class="match">{{ render_match(type, match) }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      </details>
+
+    {% else %}
+
+      {# No findings: a plain row; the explanation is a tooltip #}
+      {% if key == "clear" %}
+        {% set note = "No indicators found in " ~ data.checked ~ " " ~ info.unit ~ "." %}
+      {% elif key == "na" %}
+        {% set note = "This email has nothing for this check to look at." %}
+      {% elif key == "unavailable" %}
+        {% set note = "This file doesn't include the information this check needs, such as headers, the original HTML or attachment details." %}
+      {% else %}
+        {% set note = "Only " ~ data.checked ~ " of " ~ data.total ~ " " ~ info.unit ~ " could be analyzed, so this result is partial." %}
+      {% endif %}
+
+      <div class="check check--static tone-{{ st[1] }}" data-bucket="{{ st[3] }}" title="{{ note }}">
+        <div class="check__summary">
+          {{ row }}
+          <span class="check__chevron" aria-hidden="true"></span>
+        </div>
+      </div>
+
+    {% endif %}
+  {% endmacro %}
+
+  {% macro render_groups(checks) %}
+    {% for group_key, group_name, group_icon in GROUPS %}
+      {% set ns = namespace(items=[], findings=0) %}
+      {% for check in checks %}
+        {% set type = type_of(check.result) | trim %}
+        {% if CHECKS.get(type, {"group": "other"}).group == group_key %}
+          {% set ns.items = ns.items + [check] %}
+          {% if check.result.matches %}{% set ns.findings = ns.findings + 1 %}{% endif %}
+        {% endif %}
+      {% endfor %}
+
+      {% if ns.items %}
+        <section class="group" data-group style="--i: {{ loop.index + 2 }}">
+          <header class="group__head">
+            <span class="group__icon"><svg class="icon" aria-hidden="true"><use href="#{{ group_icon }}" /></svg></span>
+            <h3 class="group__title">{{ group_name }}</h3>
+            <span class="group__summary">
+              {% if ns.findings %}
+                {{ ns.findings }} of {{ ns.items | length }} flagged
+              {% else %}
+                {{ ns.items | length }} check{{ "s" if ns.items | length != 1 }}, none flagged
+              {% endif %}
+            </span>
+          </header>
+          {% for check in ns.items %}{{ render_check(check) }}{% endfor %}
+          <p class="group__empty" hidden>No checks in this group match the filter.</p>
+        </section>
+      {% endif %}
+    {% endfor %}
+
+    {# Checks the front end doesn't know yet #}
+    {% set other = namespace(items=[]) %}
+    {% for check in checks %}
+      {% if (type_of(check.result) | trim) not in CHECKS %}{% set other.items = other.items + [check] %}{% endif %}
+    {% endfor %}
+    {% if other.items %}
+      <section class="group" data-group>
+        <header class="group__head"><h3 class="group__title">Other checks</h3></header>
+        {% for check in other.items %}{{ render_check(check) }}{% endfor %}
+        <p class="group__empty" hidden>No checks in this group match the filter.</p>
+      </section>
+    {% endif %}
+  {% endmacro %}
+
+  <body>
+    <a class="skip-link" href="#main">Skip to report</a>
+
+    <!-- Icon sprite -->
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-mail" viewBox="0 0 24 24"><path d="M3.5 6.5h17v11h-17z" /><path d="m3.5 6.5 8.5 6.5 8.5-6.5" /></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4.5" /><path d="m7.5 9 4.5-4.5L16.5 9" /><path d="M4.5 15v4.5h15V15" /></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13H6z" /><path d="M14 3.5v4h4" /></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></symbol>
+      <symbol id="i-critical" viewBox="0 0 24 24"><path d="M12 3.5 21.5 20h-19z" /><path d="M12 10v4" /><path d="M12 17.2v.1" /></symbol>
+      <symbol id="i-warning" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.8v5" /><path d="M12 16.2v.1" /></symbol>
+      <symbol id="i-good" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="m8.2 12.2 2.6 2.6 5-5.2" /></symbol>
+      <symbol id="i-low" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5" /><path d="M12 7.8v.1" /></symbol>
+      <symbol id="i-neutral" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" stroke-dasharray="2.6 2.6" /><path d="M8.5 12h7" /></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5" /><path d="M5 19.5c1-3.5 3.8-5 7-5s6 1.5 7 5" /></symbol>
+      <symbol id="i-text" viewBox="0 0 24 24"><path d="M4.5 6.5h15M4.5 11h15M4.5 15.5h9" /></symbol>
+      <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-6.8 6.8a4.5 4.5 0 0 1-6.4-6.4l7.4-7.4a3 3 0 0 1 4.2 4.2l-7.3 7.3a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6" /></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></symbol>
+    </svg>
+
+    <header class="topbar">
+      <div class="topbar__inner">
+        <div class="brand">
+          <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-mail" /></svg></span>
+          <span class="brand__name">MailShield</span>
+          <span class="brand__tag">Email phishing analysis</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="layout">
+      <!-- Upload and legend -->
+      <aside class="sidebar">
+        <section class="panel" aria-labelledby="upload-title">
+          <h2 class="panel__title" id="upload-title">{{ "Scan another email" if scan else "New scan" }}</h2>
+
+          {# Input source switch; keeps the open report. Hidden when Gmail
+             is turned off (on the servers), leaving file upload only #}
+          {% if gmail_enabled %}
+          <nav class="segmented segmented--full source-tabs" aria-label="Email source">
+            <a href="{{ url_for('index', scan=scan.id if scan and scan.id else None) }}" {% if source != "gmail" %}aria-current="page"{% endif %}>
+              <svg class="icon" aria-hidden="true"><use href="#i-file" /></svg>File
+            </a>
+            <a href="{{ url_for('index', scan=scan.id if scan and scan.id else None, source='gmail') }}" {% if source == "gmail" %}aria-current="page"{% endif %}>
+              <svg class="icon" aria-hidden="true"><use href="#i-mail" /></svg>Gmail
+            </a>
+          </nav>
+          {% endif %}
+
+          {% if source == "gmail" %}
+            {% include "gmail_panel.html" %}
+          {% else %}
+
+          <form method="POST" enctype="multipart/form-data" id="scan-form">
+            <label class="dropzone" id="dropzone">
+              <input
+                type="file"
+                name="email"
+                id="file-input"
+                class="visually-hidden"
+                accept=".txt,.html,.eml"
+                required
+              />
+              <span class="dropzone__icon"><svg class="icon" aria-hidden="true"><use href="#i-upload" /></svg></span>
+              <span class="dropzone__title">Drop an email file here</span>
+              <span class="dropzone__hint">or <u>browse</u> · EML, TXT or HTML, up to 5 MB</span>
+            </label>
+
+            <div class="file-chip" id="file-chip" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-file" /></svg>
+              <span class="file-chip__name" id="file-name"></span>
+              <span class="file-chip__size" id="file-size"></span>
+              <button type="button" class="icon-btn" id="file-clear" aria-label="Remove selected file">
+                <svg class="icon" aria-hidden="true"><use href="#i-x" /></svg>
+              </button>
+            </div>
+
+            <p class="form-error" id="scan-error" role="alert" {% if not error %}hidden{% endif %}>{{ error or "" }}</p>
+
+            <button type="submit" class="btn btn--primary" id="scan-btn">
+              <span class="btn__label">Scan email</span>
+            </button>
+          </form>
+
+          {% endif %}
+        </section>
+
+        <section class="panel" aria-labelledby="legend-title">
+          <h2 class="panel__title" id="legend-title">Reading the results</h2>
+          <ul class="legend">
+            <li class="tone-critical"><span class="status"><svg class="icon" aria-hidden="true"><use href="#i-critical" /></svg>High risk</span>Strong phishing indicator</li>
+            <li class="tone-serious"><span class="status"><svg class="icon" aria-hidden="true"><use href="#i-warning" /></svg>Medium risk</span>Suspicious, worth checking</li>
+            <li class="tone-warning"><span class="status"><svg class="icon" aria-hidden="true"><use href="#i-low" /></svg>Low risk</span>Weak indicator on its own</li>
+            <li class="tone-good"><span class="status"><svg class="icon" aria-hidden="true"><use href="#i-good" /></svg>Passed</span>Nothing found, or nothing to check</li>
+            <li class="tone-neutral"><span class="status"><svg class="icon" aria-hidden="true"><use href="#i-neutral" /></svg>Not checked</span>Missing or partial data</li>
+          </ul>
+        </section>
+      </aside>
+
+      <!-- Report -->
+      <main id="main" class="report-area" tabindex="-1">
+
+        <section class="skeleton" id="loading-state" hidden aria-label="Scanning email" aria-busy="true">
+          <div class="sk sk--verdict"></div>
+          <div class="sk-row">
+            <div class="sk sk--stat"></div><div class="sk sk--stat"></div>
+            <div class="sk sk--stat"></div><div class="sk sk--stat"></div>
+          </div>
+          <div class="sk sk--line"></div>
+          <div class="sk sk--check"></div><div class="sk sk--check"></div><div class="sk sk--check"></div>
+        </section>
+
+        {% if scan %}
+          {% set checks = scan.results %}
+
+          {# Overview counts #}
+          {% set s = namespace(high=0, medium=0, low=0, passed=0, unchecked=0) %}
+          {% for check in checks %}
+            {% set key = status_of(check) | trim %}
+            {% if key == "high" %}{% set s.high = s.high + 1 %}
+            {% elif key == "medium" %}{% set s.medium = s.medium + 1 %}
+            {% elif key == "low" %}{% set s.low = s.low + 1 %}
+            {# Nothing to check (no links, no attachments...) counts as passed;
+               only missing or partial data makes the result inconclusive #}
+            {% elif key in ("clear", "na") %}{% set s.passed = s.passed + 1 %}
+            {% else %}{% set s.unchecked = s.unchecked + 1 %}{% endif %}
+          {% endfor %}
+          {% set findings = s.high + s.medium + s.low %}
+
+          {# Overall level comes from RiskEngine #}
+          {% set overall = record_level(scan) | trim %}
+          {% set OVERALL = {
+            "high":   ("High",   "critical", "i-critical", 3),
+            "medium": ("Medium", "serious",  "i-warning",  2),
+            "low":    ("Low",    "warning",  "i-low",      1)
+          } %}
+
+          {% if overall %}
+            {% set verdict = OVERALL[overall] %}
+          {% elif s.unchecked %}
+            {% set verdict = ("Inconclusive", "neutral", "i-neutral", 0) %}
+          {% else %}
+            {% set verdict = ("Passed", "good", "i-good", 0) %}
+          {% endif %}
+
+          {% set breakdown = [] %}
+          {% if s.high %}{% set breakdown = breakdown + [s.high ~ " high"] %}{% endif %}
+          {% if s.medium %}{% set breakdown = breakdown + [s.medium ~ " medium"] %}{% endif %}
+          {% if s.low %}{% set breakdown = breakdown + [s.low ~ " low"] %}{% endif %}
+
+          <article class="report" id="report" aria-labelledby="verdict-title">
+
+            <section class="verdict tone-{{ verdict[1] }}" style="--i: 0">
+              <span class="verdict__badge"><svg class="icon" aria-hidden="true"><use href="#{{ verdict[2] }}" /></svg></span>
+              <div>
+                <p class="verdict__eyebrow">Overall risk · {{ verdict[0] }}</p>
+                <h1 class="verdict__title" id="verdict-title">{{ scan.summary }}</h1>
+                <p class="verdict__meta">
+                  {% if scan.source == "gmail" %}
+                    <span title="{{ scan.filename }}"><svg class="icon" aria-hidden="true"><use href="#i-mail" /></svg><span class="tag">Gmail</span><span class="verdict__file verdict__file--subject">{{ scan.filename }}</span></span>
+                  {% else %}
+                    <span title="{{ scan.filename }}"><svg class="icon" aria-hidden="true"><use href="#i-file" /></svg><span class="verdict__file">{{ scan.filename }}</span></span>
+                  {% endif %}
+                  <span><svg class="icon" aria-hidden="true"><use href="#i-clock" /></svg>Scanned&nbsp;<time datetime="{{ scan.timestamp }}" data-format>{{ short_time(scan.timestamp) }}</time></span>
+                </p>
+              </div>
+            </section>
+
+            <section class="stats" style="--i: 1" aria-label="Scan overview">
+              <div class="stat stat--level tone-{{ verdict[1] }}">
+                <p class="stat__label"><svg class="icon" aria-hidden="true"><use href="#{{ verdict[2] }}" /></svg>Overall risk</p>
+                <p class="stat__value stat__value--word">{{ verdict[0] }}</p>
+                <span class="level-bar" aria-hidden="true">
+                  {% for step in range(1, 4) %}<span class="{{ 'is-on' if step <= verdict[3] }}"></span>{% endfor %}
+                </span>
+                <p class="stat__caption">
+                  {% if overall %}Highest level found across {{ checks | length }} checks
+                  {% elif s.unchecked %}No indicators, but {{ s.unchecked }} check{{ "s" if s.unchecked != 1 }} lacked data
+                  {% else %}All checks passed{% endif %}
+                </p>
+              </div>
+
+              <div class="stat tone-{{ verdict[1] if findings else 'neutral' }}">
+                <p class="stat__label"><svg class="icon" aria-hidden="true"><use href="#{{ verdict[2] if findings else 'i-warning' }}" /></svg>Flagged</p>
+                <p class="stat__value">{{ findings }}<small>/{{ checks | length }}</small></p>
+                <p class="stat__caption">{{ breakdown | join(" · ") if breakdown else "no indicators found" }}</p>
+              </div>
+
+              <div class="stat tone-good">
+                <p class="stat__label"><svg class="icon" aria-hidden="true"><use href="#i-good" /></svg>Passed</p>
+                <p class="stat__value">{{ s.passed }}<small>/{{ checks | length }}</small></p>
+                <p class="stat__caption">nothing found, or nothing to check</p>
+              </div>
+
+              <div class="stat tone-neutral">
+                <p class="stat__label"><svg class="icon" aria-hidden="true"><use href="#i-neutral" /></svg>Not checked</p>
+                <p class="stat__value">{{ s.unchecked }}<small>/{{ checks | length }}</small></p>
+                <p class="stat__caption">missing or partial data</p>
+              </div>
+            </section>
+
+            <div class="toolbar" style="--i: 2">
+              <div class="segmented" role="group" aria-label="Filter checks" data-filters hidden>
+                <button type="button" data-filter="all" aria-pressed="true">All <span class="count">{{ checks | length }}</span></button>
+                <button type="button" data-filter="finding" aria-pressed="false">Flagged <span class="count">{{ findings }}</span></button>
+                <button type="button" data-filter="passed" aria-pressed="false">Passed <span class="count">{{ s.passed }}</span></button>
+                <button type="button" data-filter="unchecked" aria-pressed="false">Not checked <span class="count">{{ s.unchecked }}</span></button>
+              </div>
+              <div class="toolbar__actions" data-expand hidden>
+                <button type="button" class="link-btn" data-expand-all>Expand all</button>
+                <button type="button" class="link-btn" data-collapse-all>Collapse all</button>
+              </div>
+            </div>
+
+            {{ render_groups(checks) }}
+
+          </article>
+
+        {% else %}
+
+          <section class="empty-state" id="empty-state">
+            <div class="empty-state__intro">
+              <p class="empty-state__eyebrow">No email scanned yet</p>
+              <h1 class="empty-state__title">Scan an email to see its report</h1>
+              <p class="empty-state__text">
+                Upload a file or pick an email from Gmail. MailShield runs 8 checks
+                across links, sender details, wording and attachments, then shows
+                what it found and what it could not check.
+              </p>
+              <p class="empty-state__note">
+                <svg class="icon" aria-hidden="true"><use href="#i-file" /></svg>
+                <span>.eml files and Gmail give the most complete results. Plain text and HTML files can be missing headers or attachment details.</span>
+              </p>
+            </div>
+
+            <ul class="empty-state__list" aria-label="What MailShield checks">
+              <li>
+                <span class="empty-state__icon"><svg class="icon" aria-hidden="true"><use href="#i-link" /></svg></span>
+                <span class="empty-state__name">Links</span>
+                <span class="empty-state__count">4 checks</span>
+                <span class="empty-state__desc">IP addresses, unencrypted links, mismatched link text, look-alike domains</span>
+              </li>
+              <li>
+                <span class="empty-state__icon"><svg class="icon" aria-hidden="true"><use href="#i-user" /></svg></span>
+                <span class="empty-state__name">Sender</span>
+                <span class="empty-state__count">2 checks</span>
+                <span class="empty-state__desc">Look-alike sender domain, Reply-To going elsewhere</span>
+              </li>
+              <li>
+                <span class="empty-state__icon"><svg class="icon" aria-hidden="true"><use href="#i-text" /></svg></span>
+                <span class="empty-state__name">Content</span>
+                <span class="empty-state__count">1 check</span>
+                <span class="empty-state__desc">Urgency, threats and requests for passwords or codes</span>
+              </li>
+              <li>
+                <span class="empty-state__icon"><svg class="icon" aria-hidden="true"><use href="#i-clip" /></svg></span>
+                <span class="empty-state__name">Attachments</span>
+                <span class="empty-state__count">1 check</span>
+                <span class="empty-state__desc">Executables, scripts, macros and disguised file types</span>
+              </li>
+            </ul>
+          </section>
+
+        {% endif %}
+
+        {% if history %}
+          <section class="history-section" aria-labelledby="history-title">
+            <header class="history-section__head">
+              <h2 class="history-section__title" id="history-title">Scan history</h2>
+              <span class="history-section__count">{{ history | length }} scan{{ "s" if history | length != 1 }}</span>
+            </header>
+
+            <ol class="history-list">
+              {% for record in history %}
+                {% set level = record_level(record) | trim %}
+                {% if level %}
+                  {% set rst = STATUS[level] %}
+                {% else %}
+                  {# Same rule as the report: only missing or partial data is inconclusive #}
+                  {% set m = namespace(missing=false) %}
+                  {% for check in record.results %}
+                    {% if (status_of(check) | trim) in ("unavailable", "incomplete") %}{% set m.missing = true %}{% endif %}
+                  {% endfor %}
+                  {% set rst = ("Inconclusive", "neutral", "i-neutral") if m.missing else ("Passed", "good", "i-good") %}
+                {% endif %}
+                {% set flagged = record.results | selectattr("result.matches") | list | length %}
+                {% set current = scan and scan.id == record.id %}
+
+                <li>
+                  <a class="history-row" href="{{ url_for('index', scan=record.id) }}" {% if current %}aria-current="page"{% endif %}>
+                    <span class="status tone-{{ rst[1] }}">
+                      <svg class="icon" aria-hidden="true"><use href="#{{ rst[2] }}" /></svg>
+                      <span>{{ rst[0] }}</span>
+                    </span>
+
+                    <span class="history-row__main">
+                      {% if record.source == "gmail" %}
+                        <span class="history-row__name history-row__name--gmail"><span class="tag">Gmail</span><span>{{ record.filename }}</span></span>
+                      {% else %}
+                        <span class="history-row__name">{{ record.filename }}</span>
+                      {% endif %}
+                      <span class="history-row__summary">{{ record.summary }}</span>
+                    </span>
+
+                    <span class="history-row__meta">
+                      <time datetime="{{ record.timestamp }}" data-format>{{ short_time(record.timestamp) }}</time>
+                      <span>{{ flagged }} of {{ record.results | length }} flagged</span>
+                    </span>
+
+                    <span class="history-row__action">
+                      {% if current %}Viewing{% else %}View{% endif %}
+                      <svg class="icon" aria-hidden="true"><use href="#i-chevron" /></svg>
+                    </span>
+                  </a>
+                </li>
+              {% endfor %}
+            </ol>
+          </section>
+        {% endif %}
+      </main>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  </body>
+</html>

@@ -1,0 +1,71 @@
+{# Gmail input panel, included from index.html. Uses: gmail, scan #}
+
+<div class="gmail">
+
+  {% if gmail.error %}
+    <p class="form-error" role="alert">{{ gmail.error }}</p>
+  {% endif %}
+
+  {% if not gmail.available %}
+
+    <p class="gmail__intro">
+      Gmail support needs the Google client libraries. Install them with
+      <code>pip install -r requirements.txt</code> and restart the app.
+    </p>
+
+  {% elif not gmail.connected %}
+
+    <form method="POST" action="{{ url_for('gmail_connect') }}" data-busy="Waiting for Google sign-in…">
+      <button type="submit" class="btn btn--primary">
+        <svg class="icon" aria-hidden="true"><use href="#i-mail" /></svg>
+        <span class="btn__label">Connect Gmail</span>
+      </button>
+    </form>
+    <p class="muted gmail__hint">Google sign-in opens in a new browser tab.</p>
+
+  {% else %}
+
+    <div class="gmail__head">
+      <span class="gmail__status"><span class="gmail__dot" aria-hidden="true"></span>Connected</span>
+      <a class="link-btn" href="{{ url_for('index', scan=scan.id if scan and scan.id else None, source='gmail') }}">Refresh</a>
+    </div>
+
+    {% if gmail.emails %}
+      <p class="gmail__label">Latest inbox emails · choose one to scan</p>
+      <ul class="inbox">
+        {% for message in gmail.emails %}
+          {% set sender = message.sender %}
+          {% if "<" in sender %}
+            {% set sender_name = sender.split("<")[0].strip().strip('"') or sender.split("<")[1].rstrip(">") %}
+            {% set sender_address = sender.split("<")[1].rstrip(">").strip() %}
+          {% else %}
+            {% set sender_name = sender %}
+            {% set sender_address = "" %}
+          {% endif %}
+
+          <li>
+            <form method="POST" action="{{ url_for('gmail_scan') }}" data-busy="Scanning…" data-skeleton>
+              <input type="hidden" name="message_id" value="{{ message.id }}" />
+              <button type="submit" class="inbox__item" title="{{ sender }}">
+                <span class="inbox__sender">{{ sender_name }}</span>
+                <span class="inbox__subject">{{ message.subject }}</span>
+                {% if sender_address and sender_address != sender_name %}
+                  <span class="inbox__address">{{ sender_address }}</span>
+                {% endif %}
+                <span class="inbox__action">Scan<svg class="icon" aria-hidden="true"><use href="#i-chevron" /></svg></span>
+              </button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% elif not gmail.error %}
+      <p class="muted gmail__intro">Your inbox is empty.</p>
+    {% endif %}
+
+    <form method="POST" action="{{ url_for('gmail_disconnect') }}" class="gmail__footer">
+      <button type="submit" class="link-btn">Disconnect Gmail</button>
+    </form>
+
+  {% endif %}
+
+</div>

@@ -1,0 +1,16 @@
+credentials.json
+token.json
+history.jsonl
+__pycache__/
+history.db
+
+# Local settings and secrets
+.env
+
+# Terraform: downloaded providers, and state files, which contain
+# passwords in plain text. Never commit these.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
