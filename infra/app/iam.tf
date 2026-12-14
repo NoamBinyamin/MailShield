@@ -1,5 +1,5 @@
 # ==============================
-# IAM role for the app servers: only what they need
+# IAM role for the app servers
 # ==============================
 #
 # The servers get temporary credentials from this role automatically.
@@ -19,30 +19,34 @@ resource "aws_iam_role" "app" {
   })
 }
 
-# 1. SSM Session Manager: open a shell on a server from the AWS console,
-#    with no SSH port open and no SSH keys
+# 1. AWS managed policy for Systems Manager:
+#    - Session Manager: a shell on a server with no SSH port or keys
+#    - Read Parameter Store: this is how the server reads the database
+#      URL. It allows reading any parameter in the account, not only
+#      ours: a trade-off accepted to keep the MVP simple.
 resource "aws_iam_role_policy_attachment" "ssm" {
   role       = aws_iam_role.app.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
-# 2. CloudWatch agent: send logs and memory/disk metrics
+# 2. AWS managed policy for the CloudWatch agent: send logs and
+#    memory metrics
 resource "aws_iam_role_policy_attachment" "cloudwatch" {
   role       = aws_iam_role.app.name
   policy_arn = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 }
 
-# 3. Read the database connection URL, and nothing else in Parameter Store
-resource "aws_iam_role_policy" "read_database_url" {
-  name = "read-database-url"
+# 3. Download the app code: this one file, nothing else in S3
+resource "aws_iam_role_policy" "read_app_code" {
+  name = "read-app-code"
   role = aws_iam_role.app.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = "ssm:GetParameter"
-      Resource = local.foundation.database_url_parameter_arn
+      Action   = "s3:GetObject"
+      Resource = "${aws_s3_bucket.code.arn}/${aws_s3_object.app.key}"
     }]
   })
 }

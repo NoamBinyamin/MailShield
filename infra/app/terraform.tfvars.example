@@ -1,7 +1,4 @@
 # Copy this file to terraform.tfvars and fill in your values.
 # terraform.tfvars is in .gitignore: it is not uploaded to GitHub.
 
-repo_url    = "https://github.com/YOUR_USER/YOUR_REPO.git"
-repo_branch = "main"
-
 alert_email = "you@example.com"

@@ -14,9 +14,3 @@ variable "alert_email" {
   description = "Email that receives budget alerts (set in terraform.tfvars, not committed)"
   type        = string
 }
-
-variable "monthly_budget_usd" {
-  description = "Monthly spend that triggers budget alerts"
-  type        = number
-  default     = 30
-}

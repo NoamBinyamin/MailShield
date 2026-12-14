@@ -2,6 +2,3 @@
 # terraform.tfvars is in .gitignore: it is not uploaded to GitHub.
 
 alert_email = "you@example.com"
-
-# Optional: monthly spend (USD) that triggers budget alerts
-# monthly_budget_usd = 30

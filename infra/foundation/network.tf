@@ -6,7 +6,7 @@
 #   ├── public  10.0.1.0/24  (AZ a)  load balancer + server 1
 #   ├── public  10.0.2.0/24  (AZ b)  load balancer + server 2
 #   ├── private 10.0.11.0/24 (AZ a)  database
-#   └── private 10.0.12.0/24 (AZ b)  database (standby slot)
+#   └── private 10.0.12.0/24 (AZ b)  unused (RDS requires subnets in 2 AZs)
 #
 # Two availability zones (separate data centers): if one fails, the
 # other keeps the site running.

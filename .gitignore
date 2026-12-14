@@ -14,3 +14,6 @@ history.db
 *.tfstate.*
 *.tfvars
 crash.log
+
+# App package built by `git archive` for the servers (see infra/app/app_code.tf)
+infra/app/app.tar.gz

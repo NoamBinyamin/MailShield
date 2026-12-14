@@ -7,8 +7,13 @@ output "dashboard_url" {
   value = "https://${var.region}.console.aws.amazon.com/cloudwatch/home?region=${var.region}#dashboards/dashboard/${aws_cloudwatch_dashboard.main.dashboard_name}"
 }
 
-output "app_logs_url" {
-  value = "https://${var.region}.console.aws.amazon.com/cloudwatch/home?region=${var.region}#logsV2:log-groups/log-group/${replace(aws_cloudwatch_log_group.app.name, "/", "$252F")}"
+# Find these under CloudWatch > Log groups
+output "app_log_group" {
+  value = aws_cloudwatch_log_group.app.name
+}
+
+output "setup_log_group" {
+  value = aws_cloudwatch_log_group.setup.name
 }
 
 output "autoscaling_group" {

@@ -50,13 +50,11 @@ resource "aws_db_instance" "main" {
   deletion_protection = false
   apply_immediately   = true
 
-  auto_minor_version_upgrade = true
-
   tags = { Name = "${var.project}-db" }
 }
 
-# The servers read this at startup. SecureString = encrypted with KMS,
-# readable only by roles that are allowed to (the app servers' role).
+# The servers read this at startup. SecureString = stored encrypted
+# (AWS-managed KMS key); only IAM roles with permission can read it.
 resource "aws_ssm_parameter" "database_url" {
   name        = "/${var.project}/database-url"
   description = "PostgreSQL connection URL for the app"
