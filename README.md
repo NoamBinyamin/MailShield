@@ -4,6 +4,8 @@ A web app that scans an email for phishing signs and explains what it found.
 Upload an `.eml`, `.txt` or `.html` email and get a risk level (Low, Medium
 or High) with the evidence behind it. Every scan is saved to a history list.
 
+<img width="1650" height="815" alt="mainpng" src="https://github.com/user-attachments/assets/f2d5cb44-9546-43cd-b983-1a69fccfa2bb" />
+
 **Built with:** Python and Flask, deployed on AWS with Terraform.
 
 ## What it checks
@@ -13,6 +15,8 @@ or High) with the evidence behind it. Every scan is saved to a history list.
 - **Sender:** look-alike domains, a `Reply-To` that differs from `From`
 - **Content:** urgent or pressuring wording
 - **Attachments:** dangerous file types (`.exe`, `.js`, ...)
+
+<img width="1161" height="892" alt="mail scan" src="https://github.com/user-attachments/assets/eaf9764d-4f4b-4883-bf38-1e86c93a9a70" />
 
 ## Architecture on AWS
 
