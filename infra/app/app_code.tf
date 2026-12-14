@@ -2,9 +2,10 @@
 # Application code: a private S3 bucket
 # ==============================
 #
-# The GitHub repository is private, so the servers cannot clone it.
-# Before `terraform apply`, pack the committed app files (from the
-# project root):
+# Servers get the code from S3, not GitHub: no dependency on GitHub,
+# each server runs exactly the reviewed package, and access goes
+# through the IAM role. Before `terraform apply`, pack the committed
+# app files (from the project root):
 #
 #   git archive --format=tar.gz -o infra/app/app.tar.gz HEAD -- . ":(exclude)infra"
 #
