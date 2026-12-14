@@ -73,6 +73,8 @@ Open the `app_url` that Terraform prints, and confirm the alert email from AWS.
 - **Email alerts:** fewer than 2 healthy servers, server errors (5xx), and
   spending near the budget
 
+<img width="2536" height="1016" alt="dashboard" src="https://github.com/user-attachments/assets/6af93da0-0178-4364-8193-fee282bd92f5" />
+
 ## Security
 
 - Only the load balancer is reachable from the internet. The servers accept
