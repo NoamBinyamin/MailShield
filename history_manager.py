@@ -41,9 +41,6 @@ class HistoryManager:
     # Table definition
     SCHEMA_FILE = BASE_DIR / "schema.sql"
 
-    # Previous JSON Lines history, imported once into the database
-    LEGACY_FILE = BASE_DIR / "history.jsonl"
-
     # Number of scans shown in the history list
     HISTORY_LIMIT = 50
 
@@ -80,11 +77,10 @@ class HistoryManager:
             conn = sqlite3.connect(self.DB_FILE)
             conn.row_factory = sqlite3.Row
 
-        # Create the table and import old history, once per process
+        # Create the table, once per process
         if not HistoryManager._ready:
             try:
                 self._create_schema(conn)
-                self._import_legacy_history(conn)
             except Exception:
                 conn.close()
                 raise
@@ -116,30 +112,6 @@ class HistoryManager:
         return query.replace("?", "%s") if self._is_postgres() else query
 
 
-    def _import_legacy_history(self, conn) -> None:
-
-        # Only import into an empty database
-        if not self.LEGACY_FILE.exists():
-            return
-
-        if conn.execute("SELECT 1 FROM scan_history LIMIT 1").fetchone():
-            return
-
-        with self.LEGACY_FILE.open("r", encoding="utf-8") as file:
-            records = [
-                json.loads(line)
-                for line in file
-                if line.strip()
-            ]
-
-        # Keep the ids the old links used, and the original order
-        for index, record in enumerate(records):
-            record.setdefault("id", f"legacy-{index}")
-            self._insert(conn, record)
-
-        conn.commit()
-
-
     def _insert(self, conn, record: dict) -> None:
 
         # ON CONFLICT DO NOTHING: saving the same id twice is ignored
@@ -154,8 +126,8 @@ class HistoryManager:
             (
                 record["id"],
                 record["timestamp"],
-                record.get("action", "scan_email"),
-                record.get("source", "file"),
+                record["action"],
+                record["source"],
                 record["filename"],
                 record["summary"],
                 record.get("level"),
@@ -169,8 +141,7 @@ class HistoryManager:
         record = dict(row)
         record["results"] = json.loads(record["results"])
 
-        # Without a stored level the page derives it from the checks
-        # (also covers records saved before levels existed)
+        # No stored level (nothing was found): the page derives it from the checks
         if record["level"] is None:
             del record["level"]
 
@@ -263,6 +234,7 @@ class HistoryManager:
         return self._to_record(row) if row else None
 
 
+
     def check_connection(self) -> None:
 
         # Health check: open the database and read the history table.
@@ -270,16 +242,3 @@ class HistoryManager:
         # closing() releases the connection each time.
         with closing(self._connect()) as conn:
             conn.execute("SELECT 1 FROM scan_history LIMIT 1").fetchone()
-
-
-# Create the database manually (optional: it is also created on first use)
-if __name__ == "__main__":
-
-    manager = HistoryManager()
-
-    with closing(manager._connect()) as conn:
-        row = conn.execute("SELECT COUNT(*) AS total FROM scan_history").fetchone()
-
-    # Never print DATABASE_URL: it contains the password
-    where = "PostgreSQL (DATABASE_URL)" if manager._is_postgres() else manager.DB_FILE
-    print(f"Database ready: {where} ({row['total']} scans)")

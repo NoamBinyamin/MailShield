@@ -3,7 +3,7 @@
 -- Applied automatically by history_manager.py; safe to run more than once.
 
 CREATE TABLE IF NOT EXISTS scan_history (
-    id        TEXT PRIMARY KEY,            -- uuid hex, or legacy-N for imported records
+    id        TEXT PRIMARY KEY,            -- uuid hex
     timestamp TEXT NOT NULL,               -- ISO 8601 with time zone
     action    TEXT NOT NULL,
     source    TEXT NOT NULL DEFAULT 'file',-- file or gmail
