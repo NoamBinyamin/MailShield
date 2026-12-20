@@ -1,50 +1,51 @@
 # MailShield
 
-A web app that scans an email for phishing signs and explains what it found.
-Upload an `.eml`, `.txt` or `.html` email and get a risk level (Low, Medium
-or High) with the evidence behind it. Every scan is saved to a history list.
+**Scans an email for phishing signs and explains what it found.**
 
-**Built with:** Python and Flask, deployed on AWS with Terraform.
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-000000?logo=flask&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![AWS](https://img.shields.io/badge/AWS-232F3E?logo=amazonwebservices&logoColor=white)
+![Terraform](https://img.shields.io/badge/Terraform-7B42BC?logo=terraform&logoColor=white)
 
-<img width="1650" height="815" alt="mainpng" src="https://github.com/user-attachments/assets/f2d5cb44-9546-43cd-b983-1a69fccfa2bb" />
+Upload an `.eml`, `.txt` or `.html` email and get a risk level (Low, Medium or
+High) with the evidence behind it: the exact link, sender or attachment that
+looks suspicious. Every scan is saved to a history list.
 
-**Contents:**
-[What it checks](#what-it-checks) ·
-[How the URL checks work](#how-the-url-checks-work) ·
-[App architecture](#app-architecture) ·
-[Cloud architecture](#cloud-architecture-on-aws) ·
-[Resilience](#resilience-what-happens-when-a-server-fails) ·
-[Run locally](#run-locally) ·
-[Deploy to AWS](#deploy-to-aws) ·
-[Monitoring](#monitoring) ·
-[Security](#security)
+<img width="1650" height="815" alt="MailShield main page" src="https://github.com/user-attachments/assets/f2d5cb44-9546-43cd-b983-1a69fccfa2bb" />
+
+## Highlights
+
+- **Explains every verdict.** 8 checks in 4 groups (links, sender, content,
+  attachments). Each finding shows what triggered it, and the overall risk is
+  the most serious finding.
+- **Keeps running when a server fails.** 2 servers in 2 availability zones
+  behind a load balancer. A failed server is replaced automatically.
+- **Infrastructure as code.** The whole AWS environment is built with Terraform.
+- **No secrets in the code.** Servers use an IAM role, the database password is
+  stored encrypted, and the database has no public address.
+- **Monitored.** A CloudWatch dashboard, JSON logs and email alerts.
 
 ## What it checks
 
-Each threat found in phishing research is mapped to one check. The checks fall
-into four groups: links, sender, content and attachments.
-
 ![Four groups, eight checks](docs/images/slide-checks.png)
 
-The overall risk level is the level of the most serious finding, so one
-serious sign is enough to mark an email as High.
+<img width="1161" height="892" alt="Scan result" src="https://github.com/user-attachments/assets/eaf9764d-4f4b-4883-bf38-1e86c93a9a70" />
 
-<img width="1161" height="892" alt="mail scan" src="https://github.com/user-attachments/assets/eaf9764d-4f4b-4883-bf38-1e86c93a9a70" />
-
-## How the URL checks work
+### How the URL checks work
 
 The parser collects every link in the email, from HTML `<a href>` tags and from
-plain text. Each link is parsed once (`urllib.parse.urlsplit`). Links that are
-not `http`/`https`, or that can't be parsed, are skipped.
+plain text. Each link is parsed once with `urllib.parse.urlsplit`. Links that
+are not `http`/`https`, or can't be parsed, are skipped.
 
-| Check | What it does | Example that is flagged | Risk |
+| Check | What it does | Flagged example | Risk |
 |---|---|---|---|
-| **IP Address** | Tries to read the link's host as an IP address (Python `ipaddress`, IPv4 and IPv6). If it is one, the link hides who owns the site. | `http://185.23.44.10/login` | Medium |
-| **HTTP** | Flags links whose scheme is `http`, meaning the connection is not encrypted. | `http://shop-deals.com/cart` | Low |
-| **Display Mismatch** | Only for HTML links. If the visible text of the link looks like an address, it extracts the host from it and compares it with the host the link really opens. Text like "Click here" is not compared. | Text shows `www.paypal.com`, link opens `https://paypal-verify.net/login` | High |
-| **Domain Similarity** | Takes the registered domain of the host (`tldextract`, so `login.paypa1.com` becomes `paypa1.com`). Then it measures the **Levenshtein distance**, the number of single-letter edits between two strings, to a list of about 25 well-known domains (banks, PayPal, Microsoft, Amazon and others). A distance of exactly 1 is flagged. A distance of 0 is the real domain. | `paypa1.com` is 1 edit from `paypal.com` (`l` → `1`) | High |
+| **IP Address** | Tries to read the host as an IP address (Python `ipaddress`, IPv4 and IPv6). An IP hides who owns the site. | `http://185.23.44.10/login` | Medium |
+| **HTTP** | Flags links with the `http` scheme: the connection is not encrypted. | `http://shop-deals.com/cart` | Low |
+| **Display Mismatch** | HTML links only. If the visible text looks like an address, compares its host with the host the link really opens. Text like "Click here" is not compared. | Shows `www.paypal.com`, opens `paypal-verify.net/login` | High |
+| **Domain Similarity** | Takes the registered domain (`tldextract`: `login.paypa1.com` → `paypa1.com`) and measures its **Levenshtein distance** (the number of single-letter edits) to about 25 well-known domains. Exactly 1 edit is flagged; 0 is the real domain. | `paypa1.com` is 1 edit from `paypal.com` | High |
 
-The threshold is kept at 1 edit to avoid false alarms. For the same reason,
+The threshold stays at 1 edit to avoid false alarms. For the same reason,
 short or common-word domains are left out of the list: `gmail.com` would flag
 the real `email.com`, and `ebay.com` would flag `bay.com`.
 
@@ -58,37 +59,61 @@ How one email moves through the code, from upload to the result page.
 
 ![Cloud architecture](docs/images/slide-cloud-architecture.png)
 
-The infrastructure is split into two Terraform folders:
-- **`infra/foundation`**: network, database and budget. Created once and stays up.
-- **`infra/app`**: servers, load balancer and monitoring. Created and destroyed for each demo.
+The Terraform code is split in two, so the slow parts are built only once:
+
+| Folder | What it builds | Lifetime |
+|---|---|---|
+| `infra/foundation` | Network, database, budget | Created once, stays up |
+| `infra/app` | Servers, load balancer, monitoring | Created and destroyed for each demo |
 
 ### Resilience: what happens when a server fails
 
-There are 2 servers, one in each availability zone (two separate data
-centers). The load balancer also runs in both zones. So when one server fails,
-the other keeps serving users while the failed one is replaced automatically.
+The load balancer and the 2 servers run in two availability zones (separate
+data centers). When one server fails, the other keeps serving users while the
+failed one is replaced, with no one stepping in.
 
-| When | What happens | The setting behind it |
+| When | What happens | Setting |
 |---|---|---|
 | 0 s | A server stops answering `GET /health` | |
-| ~30 s | The load balancer sees 2 failed checks in a row and stops sending traffic to it. All users now go to the other server. | Health check every `15` s, `unhealthy_threshold = 2` |
-| | Requests already running on the failed server get time to finish | `deregistration_delay = 30` |
-| right after | The Auto Scaling Group sees the load balancer's verdict, terminates the server and launches a new one | `health_check_type = "ELB"`, `min = max = 2` |
-| ~2 min | An email alert: fewer than 2 healthy servers | Alarm on `HealthyHostCount < 2` for 2 minutes |
-| a few min | The new server downloads the code from S3 and starts. After 2 successful checks it gets traffic again, and an "OK" email is sent. | `health_check_grace_period = 300`, `healthy_threshold = 2` |
+| ~30 s | The load balancer sees 2 failed checks in a row and sends all traffic to the other server. Requests already running get 30 s to finish. | Check every `15` s, `unhealthy_threshold = 2`, `deregistration_delay = 30` |
+| Right after | The Auto Scaling Group terminates the server and launches a new one | `health_check_type = "ELB"`, `min = max = 2` |
+| ~2 min | Email alert: fewer than 2 healthy servers | Alarm on `HealthyHostCount < 2` for 2 minutes |
+| A few min | The new server installs itself from S3. After 2 successful checks it gets traffic again, and an "OK" email is sent. | `health_check_grace_period = 300`, `healthy_threshold = 2` |
 
-A few choices that make this work:
-- **The health check is `/health`, not `/health/db`.** If the database is down,
-  replacing servers won't fix it. So a database problem must not mark healthy
-  servers as broken.
-- **The grace period (300 s)** gives a new server time to install itself before
-  its health checks count, so it is not replaced while it is still starting.
-- **A whole zone failing:** the load balancer and the server in the other zone
-  keep working, and the Auto Scaling Group starts the replacement in the
-  zone that still works.
-- **Known limit:** the database runs in one zone (Single-AZ) to keep costs low.
-  In production I would turn on Multi-AZ, which keeps a standby copy in the
-  second zone.
+Why it is set up this way:
+- **The health check is `/health`, not `/health/db`.** Replacing servers won't
+  fix a database outage, so a database problem must not mark servers as broken.
+- **The 300 s grace period** lets a new server finish installing before its
+  health checks count, so it isn't replaced while still starting.
+- **If a whole zone fails,** the load balancer and server in the other zone keep
+  working, and the replacement starts in the zone that still works.
+
+> [!NOTE]
+> **Known limit:** the database runs in one zone (Single-AZ) to keep costs low.
+> In production I would turn on Multi-AZ, which keeps a standby copy in the
+> second zone.
+
+## Security
+
+- **Layered network access.** Only the load balancer is reachable from the
+  internet. The servers accept traffic only from it, and the database only from
+  the servers.
+- **No SSH and no stored keys.** Servers get temporary credentials from an IAM
+  role. Admin access goes through SSM Session Manager.
+- **Secrets stay out of the code.** Terraform generates the database password
+  and stores it encrypted in Parameter Store.
+- **Encrypted at rest**, and the app runs as a non-root user.
+- Secrets and Terraform state files are never committed to Git.
+
+## Monitoring
+
+| What | Details |
+|---|---|
+| **Dashboard** `mailshield` | Healthy servers, requests, HTTP status codes, CPU and memory |
+| **Logs** | `/mailshield/app` (app activity, JSON) and `/mailshield/setup` (server installation) |
+| **Email alerts** | Fewer than 2 healthy servers, 5+ server errors (5xx) in 5 minutes, spending near the budget |
+
+<img width="2536" height="1016" alt="CloudWatch dashboard" src="https://github.com/user-attachments/assets/6af93da0-0178-4364-8193-fee282bd92f5" />
 
 ## Run locally
 
@@ -99,9 +124,13 @@ python app.py
 
 Open http://127.0.0.1:5000. Locally, history is saved to a SQLite file.
 
+To scan emails straight from Gmail, download an OAuth client file from Google
+Cloud Console and save it as `credentials.json` next to `app.py`. Access is
+read-only.
+
 ## Deploy to AWS
 
-Requires Terraform and the AWS CLI. In both folders, copy
+Requires Terraform and the AWS CLI. In both `infra` folders, copy
 `terraform.tfvars.example` to `terraform.tfvars` and set your email.
 
 ```
@@ -121,21 +150,18 @@ terraform apply
 
 Open the `app_url` that Terraform prints, and confirm the alert email from AWS.
 
-## Monitoring
+## Project structure
 
-| What | Details |
-|---|---|
-| **Dashboard** `mailshield` | Healthy servers, requests, HTTP status codes, CPU and memory |
-| **Logs** | `/mailshield/app` (app activity, JSON) and `/mailshield/setup` (server installation) |
-| **Email alerts** | Fewer than 2 healthy servers, 5 or more server errors (5xx) in 5 minutes, spending near the budget |
-
-<img width="2536" height="1016" alt="dashboard" src="https://github.com/user-attachments/assets/6af93da0-0178-4364-8193-fee282bd92f5" />
-
-## Security
-
-- Only the load balancer is reachable from the internet. The servers accept
-  traffic only from it, and the database only from the servers.
-- No SSH port and no stored keys. Servers use an IAM role with temporary credentials.
-- The database password is generated by Terraform and stored encrypted, never in the code.
-- Data is encrypted at rest, and the app runs as a non-root user.
-- Secrets and Terraform state files are never committed to Git.
+```
+app.py               Flask web app: upload, Gmail, history
+main.py              Scan engine: parse → analyze → score
+email_parser.py      Turns a raw email into EmailData
+analyzers/           The 8 checks, in 4 analyzers
+domain_utils.py      Registered domain and look-alike detection
+risk_engine.py       Severity per finding and overall risk
+history_manager.py   Scan history: SQLite locally, PostgreSQL on AWS
+gmail_client.py      Reads emails from Gmail (read-only)
+logger.py            JSON logs
+infra/foundation/    Terraform: network, database, budget
+infra/app/           Terraform: servers, load balancer, monitoring
+```
