@@ -6,6 +6,10 @@ history.db
 
 # Local settings and secrets
 .env
+.claude/
+
+# Interview presentation: kept local only
+presentation/
 
 # Terraform: downloaded providers, and state files, which contain
 # passwords in plain text. Never commit these.
